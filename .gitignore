@@ -1,5 +1,7 @@
 # build output
 dist/
+playwright-report/
+test-results/
 
 # generated vndb covers
 public/vndb-covers/
@@ -18,9 +20,12 @@ pnpm-debug.log*
 
 # environment variables
 .env
+.env.production
 
 # macOS-specific files
 .DS_Store
+
+.vercel
 
 package-lock.json
 bun.lockb
@@ -44,6 +49,7 @@ package/
 .codex*
 .claude
 .mimocode
+.workbuddy
 
 # pnpm local store
 .pnpm-store/
