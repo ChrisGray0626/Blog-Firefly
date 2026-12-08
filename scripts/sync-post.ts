@@ -188,16 +188,13 @@ function assertNoPostSyncConflicts(
 
 	for (const post of sourcePosts) {
 		const slug = post.frontmatter.slug;
-		const filePath = buildPostFilePath(post);
-		const existingPost = targetPostsBySlug.get(slug);
-		if (existingPost && existingPost.filePath !== filePath) {
-			throw new Error(
-				`Post slug "${slug}" already exists at a different path: ${existingPost.filePath} ${filePath}`,
-			);
+		if (targetPostsBySlug.has(slug)) {
+			continue;
 		}
 
+		const filePath = buildPostFilePath(post);
 		const occupyingSlug = slugsByPostPath.get(filePath);
-		if (occupyingSlug && occupyingSlug !== slug) {
+		if (occupyingSlug) {
 			throw new Error(
 				`Post path is already used by slug "${occupyingSlug}": ${filePath}`,
 			);
@@ -220,7 +217,7 @@ async function syncPosts(
 			continue;
 		}
 
-		const filePath = buildPostFilePath(post);
+		const filePath = existingPost?.filePath ?? buildPostFilePath(post);
 		await fs.mkdir(path.dirname(filePath), { recursive: true });
 		const frontmatter = {
 			...post.frontmatter,
