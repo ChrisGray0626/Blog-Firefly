@@ -60,18 +60,24 @@ jobs:
           # 复用单篇导入逻辑，由 slug 找到原文件并比较内容。
           pnpm sync-post --file "$article"
 
-          # 只看文章目录的暂存差异，有变化才提交。
+          # 单篇导入最多改一个文件，Git 的暂存差异区分新增、改动和无变化。
           git add -- src/content/posts
-          changed_files=$(git diff --cached --name-only -- src/content/posts)
-          if [ -z "$changed_files" ]; then
-            echo 'changed=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'changed=true' >> "$GITHUB_OUTPUT"
-          fi
+          change=$(git diff --cached --name-status -- src/content/posts)
+          case "$change" in
+            '') result=unchanged ;;
+            A*) result=created ;;
+            *) result=updated ;;
+          esac
+          echo "result=$result" >> "$GITHUB_OUTPUT"
 
-      - name: Commit and push the article
-        if: steps.article.outputs.changed == 'true'
+      # QuickAdd 通过 GitHub Jobs API 读取这个步骤的名称。
+      - name: 'Article result: ${{ steps.article.outputs.result }}'
+        env:
+          ARTICLE_RESULT: ${{ steps.article.outputs.result }}
         run: |
+          if [ "$ARTICLE_RESULT" = 'unchanged' ]; then
+            exit 0
+          fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -m 'feat(post): publish article'
