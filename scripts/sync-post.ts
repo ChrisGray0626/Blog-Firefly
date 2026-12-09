@@ -1,5 +1,6 @@
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
+import { parseArgs } from "node:util";
 import { z } from "astro/zod";
 import { glob } from "glob";
 import matter from "gray-matter";
@@ -17,6 +18,7 @@ const publishedSchema = z
 const optionalTextSchema = z.string().trim().optional().default("");
 const tagsSchema = z.array(textSchema);
 
+// 源稿和博客文件都按这组字段比较，updated 只在写入时生成。
 const syncFrontmatterSchema = z.object({
 	title: textSchema,
 	published: publishedSchema,
@@ -28,6 +30,7 @@ const syncFrontmatterSchema = z.object({
 	tags: tagsSchema.default([]),
 });
 
+// 把 Obsidian 的 blog_* 属性转换成 Firefly 使用的字段名。
 const sourceFrontmatterSchema = z
 	.object({
 		blog_title: textSchema,
@@ -39,21 +42,25 @@ const sourceFrontmatterSchema = z
 		blog_image: optionalTextSchema,
 		tags: tagsSchema.default([]),
 	})
-	.transform((data) =>
-		syncFrontmatterSchema.parse({
-			title: data.blog_title,
-			published: data.blog_published,
-			description: data.blog_description,
-			category: data.blog_category,
-			series: data.blog_series,
-			slug: data.blog_slug,
-			image: data.blog_image,
-			tags: data.tags,
-		}),
-	);
+	.transform((data) => ({
+		title: data.blog_title,
+		published: data.blog_published,
+		description: data.blog_description,
+		category: data.blog_category,
+		series: data.blog_series,
+		slug: data.blog_slug,
+		image: data.blog_image,
+		tags: data.tags,
+	}));
 
 type SyncPost = BasePostRecord & {
 	frontmatter: z.output<typeof syncFrontmatterSchema>;
+};
+
+type PostChange = {
+	filePath: string;
+	content: string;
+	kind: "created" | "updated";
 };
 
 type ParsedMatterFile = {
@@ -62,64 +69,72 @@ type ParsedMatterFile = {
 };
 
 async function main(): Promise<void> {
-	const vaultRootPath = readVaultRootPath();
-	await fs.access(vaultRootPath);
+	const args = process.argv.slice(2);
+	const { values } = parseArgs({
+		// parseArgs 要求字符串参数有值，用空字符串表示默认仓库。
+		args: args.map((arg, index) => {
+			const next = args[index + 1];
+			return arg === "--vault" && (next === undefined || next.startsWith("-"))
+				? "--vault="
+				: arg;
+		}),
+		options: {
+			file: { type: "string" },
+			vault: { type: "string" },
+		},
+	});
+	const { file, vault } = values;
+	if (file !== undefined && vault !== undefined) {
+		throw new Error("Choose either --file or --vault.");
+	}
 
 	console.log("Reading source posts...");
-	const sourcePosts = await readSourcePosts(vaultRootPath);
+	const sourcePaths = file === undefined ? await findVaultPosts(vault) : [file];
+	const sourcePostsBySlug = await readPostsBySlug(sourcePaths, "source");
+	if (file !== undefined && sourcePostsBySlug.size === 0) {
+		throw new Error(`The article must set blog: true: ${file}`);
+	}
+
 	console.log("Reading target posts...");
+	// 单篇发布也要读取全部博客文章，才能找到原文件并检查冲突。
 	const targetPostsBySlug = await readTargetPosts();
-	assertNoPostSyncConflicts(sourcePosts, targetPostsBySlug);
-	await syncPosts(sourcePosts, targetPostsBySlug);
+	// 写入第一篇前，先检查整批文章是否有路径冲突。
+	const changes = planPostChanges(
+		sourcePostsBySlug,
+		targetPostsBySlug,
+		buildCurrentDate(),
+	);
+	await writePostChanges(changes);
+
+	const created = changes.filter((change) => change.kind === "created").length;
+	const updated = changes.length - created;
+	const unchanged = sourcePostsBySlug.size - changes.length;
+	console.log(
+		`Created: ${created}, updated: ${updated}, unchanged: ${unchanged}.`,
+	);
 }
 
-function readVaultRootPath(): string {
-	if (existsSync(ENV_FILE_PATH)) {
+async function findVaultPosts(vaultPath = ""): Promise<string[]> {
+	if (!vaultPath && existsSync(ENV_FILE_PATH)) {
 		process.loadEnvFile(ENV_FILE_PATH);
 	}
 
-	const vaultRoot = process.env.OBSIDIAN_VAULT_ROOT?.trim();
+	const vaultRoot = vaultPath || process.env.OBSIDIAN_VAULT_ROOT?.trim();
 	if (!vaultRoot) {
-		throw new Error(`Please set OBSIDIAN_VAULT_ROOT in ${ENV_FILE_PATH}.`);
+		throw new Error(
+			`Please pass --vault or set OBSIDIAN_VAULT_ROOT in ${ENV_FILE_PATH}.`,
+		);
 	}
-	return vaultRoot;
-}
 
-async function readSourcePosts(vaultRootPath: string): Promise<SyncPost[]> {
-	const filePaths = await glob("**/*.md", {
+	if (!(await fs.stat(vaultRoot)).isDirectory()) {
+		throw new Error(`The vault path must be a directory: ${vaultRoot}`);
+	}
+	return glob("**/*.md", {
 		absolute: true,
-		cwd: vaultRootPath,
+		cwd: vaultRoot,
 		ignore: [".obsidian/**", ".trash/**"],
 		nodir: true,
 	});
-
-	const matterFiles = await readMatterFiles(filePaths);
-	const postsBySlug = new Map<string, SyncPost>();
-	for (const { filePath, matterFile } of matterFiles) {
-		if (matterFile.data.blog !== true) {
-			continue;
-		}
-
-		const frontmatter = sourceFrontmatterSchema.safeParse(matterFile.data);
-		if (!frontmatter.success) {
-			throw new Error(formatFrontmatterError(filePath, frontmatter.error));
-		}
-
-		const post: SyncPost = {
-			content: matterFile.content,
-			filePath,
-			frontmatter: frontmatter.data,
-		};
-		const existingPost = postsBySlug.get(post.frontmatter.slug);
-		if (existingPost) {
-			throw new Error(
-				`Duplicate blog_slug "${post.frontmatter.slug}":\n${existingPost.filePath}\n${filePath}`,
-			);
-		}
-		postsBySlug.set(post.frontmatter.slug, post);
-	}
-
-	return Array.from(postsBySlug.values());
 }
 
 async function readTargetPosts(): Promise<Map<string, SyncPost>> {
@@ -128,27 +143,41 @@ async function readTargetPosts(): Promise<Map<string, SyncPost>> {
 		cwd: POSTS_DIR_PATH,
 		nodir: true,
 	});
+	return readPostsBySlug(filePaths, "target");
+}
 
+async function readPostsBySlug(
+	filePaths: string[],
+	side: "source" | "target",
+): Promise<Map<string, SyncPost>> {
+	const isSource = side === "source";
+	const schema = isSource ? sourceFrontmatterSchema : syncFrontmatterSchema;
+	const slugName = isSource ? "blog_slug" : "post slug";
 	const matterFiles = await readMatterFiles(filePaths);
 	const postsBySlug = new Map<string, SyncPost>();
 	for (const { filePath, matterFile } of matterFiles) {
-		const frontmatter = syncFrontmatterSchema.safeParse(matterFile.data);
+		// 源稿需要布尔值 true 的发布标记，博客目录里的文章都参与匹配。
+		if (isSource && matterFile.data.blog !== true) {
+			continue;
+		}
+
+		const frontmatter = schema.safeParse(matterFile.data);
 		if (!frontmatter.success) {
 			throw new Error(formatFrontmatterError(filePath, frontmatter.error));
 		}
 
-		const post: SyncPost = {
+		const { slug } = frontmatter.data;
+		const existingPost = postsBySlug.get(slug);
+		if (existingPost) {
+			throw new Error(
+				`Duplicate ${slugName} "${slug}":\n${existingPost.filePath}\n${filePath}`,
+			);
+		}
+		postsBySlug.set(slug, {
 			content: matterFile.content,
 			filePath,
 			frontmatter: frontmatter.data,
-		};
-		const existingPost = postsBySlug.get(post.frontmatter.slug);
-		if (existingPost) {
-			throw new Error(
-				`Duplicate post slug "${post.frontmatter.slug}":\n${existingPost.filePath}\n${filePath}`,
-			);
-		}
-		postsBySlug.set(post.frontmatter.slug, post);
+		});
 	}
 	return postsBySlug;
 }
@@ -163,12 +192,21 @@ async function readMatterFiles(
 		const parsedBatch = await Promise.all(
 			batch.map(async (filePath) => {
 				try {
-					return {
-						filePath,
-						matterFile: matter(await fs.readFile(filePath, "utf8")),
-					};
+					const markdown = await fs.readFile(filePath, "utf8");
+					// Frontmatter 只用作文章属性，禁用 JavaScript 引擎。
+					const matterFile = matter(markdown.replaceAll("\r\n", "\n"), {
+						engines: {
+							javascript: (): never => {
+								throw new Error("Executable frontmatter is not supported.");
+							},
+						},
+					});
+					return { filePath, matterFile };
 				} catch (error) {
-					throw new Error(`Failed to read post: ${filePath}`, { cause: error });
+					const reason = error instanceof Error ? error.message : String(error);
+					throw new Error(`Failed to read post: ${filePath}\n${reason}`, {
+						cause: error,
+					});
 				}
 			}),
 		);
@@ -177,71 +215,62 @@ async function readMatterFiles(
 	return matterFiles;
 }
 
-function assertNoPostSyncConflicts(
-	sourcePosts: SyncPost[],
-	targetPostsBySlug: Map<string, SyncPost>,
-): void {
+function planPostChanges(
+	sourcePostsBySlug: ReadonlyMap<string, SyncPost>,
+	targetPostsBySlug: ReadonlyMap<string, SyncPost>,
+	currentDate: string,
+): PostChange[] {
 	const slugsByPostPath = new Map<string, string>();
 	for (const [slug, post] of targetPostsBySlug) {
 		slugsByPostPath.set(post.filePath, slug);
 	}
 
-	for (const post of sourcePosts) {
-		const slug = post.frontmatter.slug;
-		if (targetPostsBySlug.has(slug)) {
+	const changes: PostChange[] = [];
+	for (const [slug, post] of sourcePostsBySlug) {
+		const existingPost = targetPostsBySlug.get(slug);
+		if (existingPost && !hasPostChanged(post, existingPost)) {
 			continue;
 		}
 
-		const filePath = buildPostFilePath(post);
+		// 相同 slug 复用原路径，新文章才用分类和标题生成路径。
+		const filePath = existingPost?.filePath ?? buildPostFilePath(post);
 		const occupyingSlug = slugsByPostPath.get(filePath);
-		if (occupyingSlug) {
+		if (occupyingSlug && occupyingSlug !== slug) {
 			throw new Error(
 				`Post path is already used by slug "${occupyingSlug}": ${filePath}`,
 			);
 		}
+		// 把本次计划使用的路径也加入索引，以检查同批来稿之间的冲突。
 		slugsByPostPath.set(filePath, slug);
-	}
-}
 
-async function syncPosts(
-	sourcePosts: SyncPost[],
-	targetPostsBySlug: Map<string, SyncPost>,
-): Promise<void> {
-	let created = 0;
-	let updated = 0;
-	let unchanged = 0;
-	for (const post of sourcePosts) {
-		const existingPost = targetPostsBySlug.get(post.frontmatter.slug);
-		if (existingPost && !hasPostChanged(post, existingPost)) {
-			unchanged++;
-			continue;
-		}
-
-		const filePath = existingPost?.filePath ?? buildPostFilePath(post);
-		await fs.mkdir(path.dirname(filePath), { recursive: true });
 		const frontmatter = {
 			...post.frontmatter,
-			updated: existingPost ? buildCurrentDate() : post.frontmatter.published,
+			// 首次同步使用发布日期，已有文章的变更使用本次同步日期。
+			updated: existingPost ? currentDate : post.frontmatter.published,
 		};
-		await fs.writeFile(
+		changes.push({
 			filePath,
-			matter.stringify(post.content, frontmatter),
-			"utf8",
-		);
-		if (existingPost) {
-			updated++;
-		} else {
-			created++;
-		}
+			// 以 content 传入正文，避免开头的 --- 被当成 Frontmatter。
+			content: matter.stringify({ content: post.content }, frontmatter),
+			kind: existingPost ? "updated" : "created",
+		});
 	}
-	console.log(
-		`Created: ${created}, updated: ${updated}, unchanged: ${unchanged}.`,
-	);
+	return changes;
+}
+
+async function writePostChanges(changes: PostChange[]): Promise<void> {
+	for (const { filePath, content } of changes) {
+		await fs.mkdir(path.dirname(filePath), { recursive: true });
+		await fs.writeFile(filePath, content, "utf8");
+	}
 }
 
 function hasPostChanged(sourcePost: SyncPost, targetPost: SyncPost): boolean {
+	// 序列化会补上末尾换行，比较时忽略这一个换行的差异。
+	const sourceBody = sourcePost.content.replace(/\n$/, "");
+	const targetBody = targetPost.content.replace(/\n$/, "");
 	return (
-		sourcePost.content !== targetPost.content ||
+		sourceBody !== targetBody ||
 		JSON.stringify(sourcePost.frontmatter) !==
 			JSON.stringify(targetPost.frontmatter)
 	);
@@ -256,11 +285,19 @@ function buildCurrentDate(): string {
 }
 
 function buildPostFilePath(post: SyncPost): string {
-	return path.join(
-		POSTS_DIR_PATH,
-		post.frontmatter.category,
-		`${post.frontmatter.title}.md`,
-	);
+	const { category, title } = post.frontmatter;
+	const segments = `${category}/${title}.md`.split("/");
+	if (
+		segments.some(
+			(segment) =>
+				!segment || segment.startsWith(".") || segment.includes("\\"),
+		)
+	) {
+		throw new Error(
+			`Invalid post path for ${post.filePath}: ${category}/${title}.md`,
+		);
+	}
+	return path.join(POSTS_DIR_PATH, ...segments);
 }
 
 function formatFrontmatterError(filePath: string, error: z.ZodError): string {

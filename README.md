@@ -10,3 +10,18 @@
 - **圆形动态头像**：侧边栏头像采用响应式圆形裁切，并在鼠标悬停时旋转。
 
 上游 Firefly 仍在持续更新；完整的主题功能、安装方法和配置说明请查阅[上游 README](https://github.com/CuteLeaf/Firefly#readme)与[上游官方文档](https://docs-firefly.cuteleaf.cn/)。
+
+## 本地同步文章
+
+- `pnpm sync-post` 或 `pnpm sync-post --vault` 扫描 `OBSIDIAN_VAULT_ROOT` 指定的默认仓库，该变量可在项目根目录的 `.env` 中配置。
+- `pnpm sync-post --vault ""` 也使用默认仓库。
+- `pnpm sync-post --vault "/path/to/vault"` 扫描指定的 Obsidian 仓库。
+- `pnpm sync-post --file "/path/to/article.md"` 读取一篇源稿。
+
+`--vault` 和 `--file` 每次只能选一个。
+
+## 通过 GitHub Actions 发布文章
+
+外部写作工具先扫描笔记库，检查重复的 `blog_slug`，再逐篇调用 `Publish Article` 工作流。每次调用的 `markdown` 参数只接收一篇笔记，包含 `blog: true`、文章属性和正文。`workflow_dispatch` 的全部输入合计上限为 65,535 个字符。批量发布时，上一篇处理成功后再发送下一篇。调用方使用仅授权此仓库、权限为 `Actions: write` 的令牌。
+
+工作流将来稿写入临时目录，通过 `pnpm sync-post --file <路径>` 校验这篇文章并扫描 Firefly 的全部文章。相同 slug 更新原文件，内容相同则跳过。站点构建通过后，工作流将这篇文章提交到 `main`。任务失败时可以从运行记录查看原因，重新发布时已提交且内容相同的文章会跳过。
