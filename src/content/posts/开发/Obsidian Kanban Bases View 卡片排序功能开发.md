@@ -1,61 +1,56 @@
 ---
 title: Obsidian Kanban Bases View 卡片排序功能开发
 published: '2026-08-21'
-description: >-
-  Kanban Bases View 的拖动顺序只能隐式保存，无法写入笔记或供其他视图复用；新增可选 Card order
-  属性，按序号排序并在同列、跨列拖动后回写连续序号。
+description: Kanban Bases View 新增可选属性 Card order，支持在同列、跨列和跨泳道拖动后将卡片序号写回笔记，用以显式保存卡片顺序。
 category: 开发
-series: ''
+series: Obsidian 插件开发
 slug: 04fe8e2f6415ee6e
+image: ''
 tags:
   - 开发
   - Obsidian
   - Kanban-Bases-View
-updated: '2026-10-29'
+updated: '2026-12-09'
 ---
 
 # 需求描述
 
-Obsidian Bases 可以通过 Sort 设置卡片的查询顺序，但原生 Card 视图不能通过拖动任意调整卡片顺序。
+Obsidian Bases 可以通过 Sort 设置卡片的查询顺序，但原生 Card 视图不支持通过拖动任意调整卡片顺序；原生 Kanban 视图支持拖动但不支持自定义卡片顺序字段，且原生 Kanban 视图没有合适的二次开发方案。
 
-Kanban Bases View 支持拖动卡片，但该顺序无法存储在显式属性或被其他视图复用。
+Kanban Bases View 原本支持拖动卡片，但顺序保存在内置配置中，无法显式指定。
 
-2026-10-12 核验：Obsidian 1.14.4 已支持原生 Kanban，可跨列更新分组属性并调整列顺序，但尚未提供任意拖动后写回卡片序号的原生功能。通过读取未公开的内部拖动结构增强原生视图，技术上可行，但依赖特定版本。本文继续基于 Kanban Bases View 的公开 Bases API 扩展。当前贡献分支包含上游 0.10.6（`e5fbe3c`），更新的是已有 [PR #108](https://github.com/xiwcx/obsidian-bases-kanban/pull/108)，尚未合并；插件版本号保持上游值，由维护者决定发布版本。
-
-本次开发的目标是在保留原有隐式排序方式的基础上，新增一个可选的 `Card order` 属性：用户需要可见序号时，将拖动结果写入笔记；不配置该属性时，继续使用原有的隐式配置，不增加笔记字段。
+本次开发的目标是新增一个可选的自定义顺序属性，用以显式保存卡片顺序。
 
 # 功能设计
 
 ## 新增可选的 Card order 属性
 
-在视图设置中新增一个可选属性。未选择时维持原有的 `cardOrders` 隐式存储；选择后，该属性成为卡片顺序的读取和写入位置。两种模式之间不迁移或清理数据。
+视图设置中的 `Card order` 位于 `Swimlane sort` 下方。选择笔记属性后，该属性用于读取与写回卡片顺序。清除选择后，视图重新使用隐式排序规则，已写入笔记的序号和原有 `cardOrders` 分别保留。
 
 ```ts
-private cardOrderPropertyId: BasesPropertyId | null = null;
-
-private loadConfig(): void {
-	this.cardOrderPropertyId = this.config.getAsPropertyId('cardOrderProperty');
-}
-
 {
 	displayName: 'Card order',
 	type: 'property',
 	key: 'cardOrderProperty',
 	filter: (prop: string) => prop.startsWith('note.'),
-	placeholder: 'Optional: card order property',
-}
+	placeholder: 'Select an order property',
+},
 ```
+
+`loadConfig()` 使用 `getAsPropertyId()` 取得 `note.rank` 这类 Bases 属性 ID。写入笔记时通过 `parsePropertyId()` 取得字段名 `rank`。
 
 ## 校验显式属性
 
 Card order 必须是可写的 `note.*` 属性，并且不能与 Group by 或 Swimlane by 使用同一属性。否则重新编号可能改变卡片所属的列或泳道，插件会停止渲染并显示配置错误。
 
 ```ts
+const cardOrderPropertyId = this.cardOrderPropertyId;
+// Renumbering writes to notes and must leave the grouping properties intact.
 if (
-	this.cardOrderPropertyId &&
-	(!this.cardOrderPropertyId.startsWith('note.') ||
-		this.cardOrderPropertyId === this.groupByPropertyId ||
-		this.cardOrderPropertyId === this.swimlaneByPropertyId)
+	cardOrderPropertyId &&
+	(!cardOrderPropertyId.startsWith('note.') ||
+		cardOrderPropertyId === this.groupByPropertyId ||
+		cardOrderPropertyId === this.swimlaneByPropertyId)
 ) {
 	this.fullReset();
 	this.containerEl.createDiv({
@@ -68,130 +63,83 @@ if (
 
 ## 按显式序号排列卡片
 
-显式属性接受有限数字和可转换为有限数字的字符串，按数值升序排列。空值和非法值没有显式顺序，统一放在已有序号之后。
+显式属性接受有限数字和可转换为有限数字的字符串，按数值升序排列。空值和无效值排在已有序号之后。序号相同的卡片保留 Bases 查询中的相对顺序。
 
 ```ts
-export function readCardOrderValue(value: unknown): number | null {
+function readCardOrder(value: unknown): number | null {
 	if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-	if (typeof value !== 'string') return null;
-	const trimmed = value.trim();
-	if (trimmed === '') return null;
-	const numeric = Number(trimmed);
-	return Number.isFinite(numeric) ? numeric : null;
+	if (typeof value !== 'string' || value.trim() === '') return null;
+	const order = Number(value);
+	return Number.isFinite(order) ? order : null;
 }
 
-export function compareCardOrderValues(a: number | null, b: number | null): number {
-	if (a === null) return b === null ? 0 : 1;
-	if (b === null) return -1;
-	return a - b;
-}
-```
-
-每个列或“泳道 + 列”单元格分别调用该比较逻辑：
-
-```ts
-private sortCardEntriesByOrderProperty(entries: BasesEntry[]): BasesEntry[] {
-	if (!this.cardOrderPropertyId) return entries;
-	return [...entries].sort((a, b) =>
-		compareCardOrderValues(
-			readCardOrderValue(a.getValue(this.cardOrderPropertyId)?.toString()),
-			readCardOrderValue(b.getValue(this.cardOrderPropertyId)?.toString()),
-		),
-	);
+/** Sort one cell by numeric rank. Unranked cards come last and ties keep query order. */
+export function sortByCardOrder(entries: BasesEntry[], propertyId: BasesPropertyId): BasesEntry[] {
+	return entries
+		.map((entry) => {
+			const value = entry.getValue(propertyId);
+			const order = value instanceof NumberValue || value instanceof StringValue ? readCardOrder(value.toString()) : null;
+			return { entry, order };
+		})
+		.sort((a, b) => {
+			if (a.order === b.order) return 0;
+			return (a.order ?? Infinity) - (b.order ?? Infinity);
+		})
+		.map(({ entry }) => entry);
 }
 ```
+
+启用泳道后，每个「泳道 × 列」单元格独立排序。例如，高优先级和低优先级泳道的「待办」列都可以各有一张序号为 1 的卡片。列和泳道本身的显示顺序分别由 Column sort 和 Swimlane sort 控制。
 
 ## 拖动后写回显式序号
 
-同列拖动后，显式模式不再写入 `cardOrders`，而是按照当前 DOM 顺序更新选定属性。
+在同一单元格内拖动且卡片位置发生变化时，`handleCardDrop()` 按放手后的 DOM 顺序读取可见卡片路径。`getCardOrderUpdates()` 在这一刻确定文件和目标序号，再把写入加入队列。编号从 1 开始，范围是受影响单元格内的可见卡片。筛选隐藏的卡片保留原有序号，取消筛选后遇到并列序号时按查询顺序显示。
+
+跨列或跨泳道时，先将移动卡片的新分组和目标序号写入同一次 frontmatter 更新，再重新编号来源单元格和目标单元格的其余可见卡片。`skipPath` 跳过已写入的移动卡片，同时保留它在目标单元格中的位置。
 
 ```ts
-const paths = getColumnPaths(evt.to);
-if (this.cardOrderPropertyId) {
-	await this.writeVisibleCardOrder(paths);
-} else {
-	this._prefs.cardOrders[newKey] = paths;
-	this._persistPrefs();
+if (orderProperty !== null) {
+	const targetPaths = getColumnPaths(evt.to);
+	// Save the moved card's rank with its new grouping in one frontmatter update.
+	properties[orderProperty] = targetPaths.indexOf(entryPath) + 1;
+	const updates = [
+		...this.getCardOrderUpdates(getColumnPaths(evt.from)),
+		...this.getCardOrderUpdates(targetPaths, entryPath),
+	];
+	return this.saveExplicitCardOrder(orderProperty, updates, () => this.updateMovedCard(entry.file, properties));
 }
 ```
 
-写回值使用从 1 开始的连续整数。序号在当前可见的每个列或“泳道 + 列”单元格内分别编号，并非全库唯一编号。`skipPath` 用于跳过已经与分组属性一起写入的跨列移动卡片。
-
-不能用 BasesEntry 的查询快照决定是否跳过写入：第一次拖动已修改笔记时，查询可能仍保留旧序号，第二次拖动就可能被误判为无需更新。当前改为通过 `Vault.process` 在原子文件更新回调中读取当前内容；序号已正确时直接返回原文，保留注释、排版和换行，不重新序列化。需要修改时再调用 Obsidian 的公开 YAML 工具。
+第一次拖动写入笔记后，Bases 查询可能仍保留旧序号。因此，`Vault.process` 在原子更新回调中读取文件当前内容，再判断是否需要写入。序号已正确时直接返回原文，保留注释、排版和换行。需要修改时再使用 Obsidian 的 YAML 工具重新序列化 frontmatter。
 
 ```ts
-private async writeVisibleCardOrder(paths: string[], skipPath?: string): Promise<void> {
-	const propertyId = this.cardOrderPropertyId;
-	if (!propertyId) return;
-	if (!propertyId.startsWith('note.')) {
-		throw new Error(`Card order property must be a writable note property: ${propertyId}`);
-	}
-	if (!this.app?.vault) {
-		throw new Error('Vault not available');
-	}
-
-	const propertyName = parsePropertyId(propertyId).name;
-	const updates = paths.flatMap((path, index) => {
-		if (path === skipPath) return [];
-		const entry = this._entryMap.get(path);
-		if (!entry) throw new Error(`Entry not found for card order: ${path}`);
-		const order = index + 1;
-		return [this.app.vault.process(entry.file, (content) => updateCardOrderContent(content, propertyName, order))];
-	});
-	await Promise.all(updates);
-}
-```
-
-原子更新回调使用以下内容转换函数：
-
-```ts
-import { getFrontMatterInfo, parseYaml, stringifyYaml } from 'obsidian';
-
-/** Update the current file atomically; unchanged order preserves its exact bytes. */
 export function updateCardOrderContent(content: string, propertyName: string, order: number): string {
 	const info = getFrontMatterInfo(content);
 	const frontmatter: unknown = info.exists ? (parseYaml(info.frontmatter) ?? {}) : {};
 	if (!isFrontmatterRecord(frontmatter)) {
 		throw new Error('Card order requires a frontmatter mapping');
 	}
-	const properties = frontmatter;
-	if (readCardOrderValue(properties[propertyName]) === order) return content;
-	const updated = stringifyYaml({ ...properties, [propertyName]: order });
+	if (readCardOrder(frontmatter[propertyName]) === order) return content;
+	const updated = stringifyYaml({ ...frontmatter, [propertyName]: order });
 	return info.exists ? content.slice(0, info.from) + updated + content.slice(info.to) : `---\n${updated}---\n${content}`;
 }
-
-function isFrontmatterRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 ```
 
-跨列拖动新增两步处理：先将移动卡片的新分组值和目标序号写入同一次 frontmatter 更新，再重新编号来源单元格和目标单元格。
+每个看板按拖动发生的先后顺序处理写入。同一次拖动涉及的其他笔记可以并行更新。`writeCardOrders()` 用 `Promise.allSettled()` 等待同一批写入全部结束，再报告失败，避免上一批尚未结束的写入覆盖下一次拖动的序号。
 
 ```ts
-const cardOrderPropertyName = this.cardOrderPropertyId
-	? parsePropertyId(this.cardOrderPropertyId).name
-	: null;
-const cardOrder = newPaths.indexOf(entryPath) + 1;
-
-if (cardOrderPropertyName) frontmatter[cardOrderPropertyName] = cardOrder;
-
-if (this.cardOrderPropertyId) {
-	await Promise.all([
-		this.writeVisibleCardOrder(oldPaths),
-		this.writeVisibleCardOrder(newPaths, entryPath),
-	]);
+private saveExplicitCardOrder(
+	property: string,
+	updates: CardOrderUpdate[],
+	moveCard?: () => Promise<void>,
+): Promise<void> {
+	const write = this.cardOrderWrites.then(moveCard).then(() => writeCardOrders(this.app.vault, property, updates));
+	// Keep later drops queued while reporting this drop's failure to its caller.
+	this.cardOrderWrites = write.catch(() => {});
+	return write;
 }
 ```
 
-## 允许 Base Sort 下保存拖动顺序
+## Base Sort 与拖动顺序的优先级
 
-原实现检测到 Base Sort 后会取消同列拖动，并用 Notice 提示用户清除 Sort。本次移除了 `sortActive`、`hasActiveSort()` 和该提示。现在显式属性始终决定卡片顺序；未配置显式属性时，已有的隐式拖动顺序也不再被 Base Sort 跳过。
-
-
-# 验证与边界
-
-- 格式化、lint、TypeScript、生产构建及 257 项自动化测试通过。测试覆盖同列、跨列、跨泳道、显式/隐式模式切换、非法属性、查询滞后、写入失败，以及正确序号时原文无变化。
-- Obsidian Desktop 1.14.4 的独立测试库中，通过真实鼠标拖动验证同列和跨列排序，检查笔记中的分组属性及序号；实机截图与步骤见 [贡献验证记录](https://github.com/ChrisGray0626/obsidian-bases-kanban/blob/feat/column-sort-direction/docs/card-order/verification.md)。手机实机手势尚未验证。
-- 跨单元格移动卡片的分组与序号在同一次 frontmatter 更新中写入，但多笔记重编号不是整体事务。写入失败会向外抛出，已经完成的修改不会自动回滚。
-- 当前显式序号和已保存的隐式顺序都优先于 Base Sort；并列序号或未编号卡片保留查询中的相对顺序。这是本次贡献的明确排序语义变化。
-- 其他视图需使用一致的过滤、分组和升序序号排序，才能复现看板顺序。需要修改的 YAML 会经过 Obsidian 序列化，原有排版或注释可能改变；序号已正确的文件返回原文。
+选择 Card order 后，笔记序号优先于 Base Sort，同一单元格内的拖动可以写回序号。未选择 Card order 时，启用了 Base Sort 的视图按查询顺序显示，同格拖动会提示先清除 Sort。清除 Sort 后，视图使用已保存的手动顺序。
