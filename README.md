@@ -16,12 +16,10 @@
 - `pnpm sync-post` 或 `pnpm sync-post --vault` 扫描 `OBSIDIAN_VAULT_ROOT` 指定的默认仓库，该变量可在项目根目录的 `.env` 中配置。
 - `pnpm sync-post --vault ""` 也使用默认仓库。
 - `pnpm sync-post --vault "/path/to/vault"` 扫描指定的 Obsidian 仓库。
-- `pnpm sync-post --file "/path/to/article.md"` 读取一篇源稿。
+- `pnpm sync-post --file "/path/to/note.md"` 只同步一篇标记了 `blog: true` 的笔记。
 
 `--vault` 和 `--file` 每次只能选一个。
 
-## 通过 GitHub Actions 发布文章
+## 通过 Worker 发布文章
 
-`Publish Article` 工作流通过 `markdown` 接收一篇来稿，或通过 `articles` 接收由多篇 Markdown 组成的 JSON 数组字符串。每篇来稿包含 `blog: true`、文章属性和正文。`workflow_dispatch` 的全部输入合计上限为 65,535 个字符，超出时按文章边界拆批，等待上一批成功后再发送下一批。调用方使用仅授权此仓库、权限为 `Actions: write` 的令牌。
-
-每批只检出一次 `main`、安装一次依赖。工作流通过 `pnpm sync-post --file <路径>` 逐篇导入，相同 slug 更新原文件，内容相同则跳过。每篇有变化的文章各产生一个 commit，整批成功后一起推送到 `main`。发布工作流不执行站点构建。批内任一来稿报错时，整批都不会推送，原因见运行记录。
+在 Obsidian 的 QuickAdd 中，为 `Publish blog notes` 和 `Publish current note` 配置 Worker 的 `/publish` 地址和发布密钥。前者发布所有标记为 `blog: true` 的笔记，后者只发布当前打开且标记为 `blog: true` 的笔记。Worker 按 slug 匹配已有文章，每批有变化的稿件合并为一个提交，再更新 `main`。

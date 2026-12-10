@@ -92,11 +92,11 @@ async function main(): Promise<void> {
 	const sourcePaths = file === undefined ? await findVaultPosts(vault) : [file];
 	const sourcePostsBySlug = await readPostsBySlug(sourcePaths, "source");
 	if (file !== undefined && sourcePostsBySlug.size === 0) {
-		throw new Error(`The article must set blog: true: ${file}`);
+		throw new Error(`The note must set blog: true: ${file}`);
 	}
 
 	console.log("Reading target posts...");
-	// 单篇发布也要读取全部博客文章，才能找到原文件并检查冲突。
+	// 单篇同步也要读取全部博客文章，才能找到原文件并检查冲突。
 	const targetPostsBySlug = await readTargetPosts();
 	// 写入第一篇前，先检查整批文章是否有路径冲突。
 	const changes = planPostChanges(
