@@ -22,6 +22,6 @@
 
 ## 通过 GitHub Actions 发布文章
 
-外部写作工具先扫描笔记库，检查重复的 `blog_slug`，再逐篇调用 `Publish Article` 工作流。每次调用的 `markdown` 参数只接收一篇笔记，包含 `blog: true`、文章属性和正文。`workflow_dispatch` 的全部输入合计上限为 65,535 个字符。批量发布时，上一篇处理成功后再发送下一篇。调用方使用仅授权此仓库、权限为 `Actions: write` 的令牌。
+`Publish Article` 工作流通过 `markdown` 接收一篇来稿，或通过 `articles` 接收由多篇 Markdown 组成的 JSON 数组字符串。每篇来稿包含 `blog: true`、文章属性和正文。`workflow_dispatch` 的全部输入合计上限为 65,535 个字符，超出时按文章边界拆批，等待上一批成功后再发送下一批。调用方使用仅授权此仓库、权限为 `Actions: write` 的令牌。
 
-工作流将来稿写入临时目录，通过 `pnpm sync-post --file <路径>` 校验这篇文章并扫描 Firefly 的全部文章。相同 slug 更新原文件，只有内容发生变化才会提交并推送到 `main`。发布工作流不执行站点构建。任务失败时可以从运行记录查看原因。
+每批只检出一次 `main`、安装一次依赖。工作流通过 `pnpm sync-post --file <路径>` 逐篇导入，相同 slug 更新原文件，内容相同则跳过。每篇有变化的文章各产生一个 commit，整批成功后一起推送到 `main`。发布工作流不执行站点构建。批内任一来稿报错时，整批都不会推送，原因见运行记录。

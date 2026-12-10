@@ -4,8 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       markdown:
-        description: Markdown with blog frontmatter
-        required: true
+        description: One article with blog frontmatter
+        type: string
+      articles:
+        description: JSON array of articles with blog frontmatter
         type: string
 
 permissions:
@@ -24,7 +26,7 @@ jobs:
       - name: Check out the latest main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # 每篇都从 main 当前版本开始，接上上一篇的提交。
+          # 每批都从 main 当前版本开始，接上上一批的提交。
           ref: main
 
       - name: Set up Node.js
@@ -40,45 +42,61 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Import the article and stage changes
-        id: article
+      - name: Import articles and commit changes
+        id: import
         run: |
-          article=$(mktemp "$RUNNER_TEMP/firefly-article.XXXXXX")
+          article_dir=$(mktemp -d "$RUNNER_TEMP/firefly-articles.XXXXXX")
           # 从事件 JSON 读取 Markdown，避免把正文插进 shell 命令。
-          node --input-type=module - "$article" <<'JS'
+          node --input-type=module - "$article_dir" <<'JS'
           import { readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
 
-          const { inputs } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
-          const { markdown } = inputs;
-          // 这里只检查 YAML 分隔线，属性校验交给 sync-post。
-          const [opening, ...lines] = markdown.split(/\r?\n/);
-          if (opening.replace(/^\uFEFF/, '') !== '---' || !lines.includes('---')) {
-            throw new Error('Expected a Markdown article with YAML frontmatter.');
+          const { inputs = {} } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const { markdown, articles } = inputs;
+          if (Boolean(markdown) === Boolean(articles)) {
+            throw new Error('Provide either markdown or articles.');
           }
-          writeFileSync(process.argv[2], markdown, 'utf8');
+          const notes = articles ? JSON.parse(articles) : [markdown];
+          if (!Array.isArray(notes) || notes.length === 0) {
+            throw new Error('Expected a non-empty array of Markdown articles.');
+          }
+
+          // 用序号保留发送顺序，结果也按相同顺序返回。
+          for (const [index, note] of notes.entries()) {
+            const [opening, ...lines] = note.split(/\r?\n/);
+            if (opening.replace(/^\uFEFF/, '') !== '---' || !lines.includes('---')) {
+              throw new Error(`Article ${index + 1} must have YAML frontmatter.`);
+            }
+            const filename = `${String(index + 1).padStart(5, '0')}.md`;
+            writeFileSync(join(process.argv[2], filename), note, 'utf8');
+          }
           JS
-          # 复用单篇导入逻辑，由 slug 找到原文件并比较内容。
-          pnpm sync-post --file "$article"
 
-          # 单篇导入最多改一个文件，Git 的暂存差异区分新增、改动和无变化。
-          git add -- src/content/posts
-          change=$(git diff --cached --name-status -- src/content/posts)
-          case "$change" in
-            '') result=unchanged ;;
-            A*) result=created ;;
-            *) result=updated ;;
-          esac
-          echo "result=$result" >> "$GITHUB_OUTPUT"
+          results=''
+          for article in "$article_dir"/*.md; do
+            # 复用单篇校验和按 slug 更新的逻辑，每篇独立提交。
+            pnpm sync-post --file "$article"
+            git add -- src/content/posts
+            change=$(git diff --cached --name-status -- src/content/posts)
+            case "$change" in
+              '') result=unchanged ;;
+              A*) result=created ;;
+              *) result=updated ;;
+            esac
+            if [ "$result" != unchanged ]; then
+              git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit -m 'feat(post): publish article'
+            fi
+            results="$results$result,"
+          done
+          echo "results=${results%,}" >> "$GITHUB_OUTPUT"
 
-      # QuickAdd 通过 GitHub Jobs API 读取这个步骤的名称。
-      - name: 'Article result: ${{ steps.article.outputs.result }}'
+      # 全批处理成功后才推送。QuickAdd 从步骤名称读取每篇结果。
+      - name: 'Article result: ${{ steps.import.outputs.results }}'
         env:
-          ARTICLE_RESULT: ${{ steps.article.outputs.result }}
+          ARTICLE_RESULTS: ${{ steps.import.outputs.results }}
         run: |
-          if [ "$ARTICLE_RESULT" = 'unchanged' ]; then
-            exit 0
-          fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'feat(post): publish article'
-          git push origin HEAD:refs/heads/main
+          case "$ARTICLE_RESULTS" in
+            *created*|*updated*) git push origin HEAD:refs/heads/main ;;
+          esac
