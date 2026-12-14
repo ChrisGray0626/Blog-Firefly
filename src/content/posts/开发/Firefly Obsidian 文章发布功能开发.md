@@ -3,7 +3,7 @@ title: Firefly Obsidian 文章发布功能开发
 published: '2026-12-14'
 description: 博客文章在 Obsidian 中撰写和维护。发布时，希望直接在 Obsidian 中完成操作，省去打开博客工程、运行同步脚本和手动提交的步骤。
 category: 开发
-series: ''
+series: Firefly 改造计划
 slug: f487d77b212b81ae
 image: ''
 tags:
