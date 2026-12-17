@@ -1,17 +1,16 @@
 ---
 title: Firefly Obsidian 文章发布功能开发
-published: '2026-12-14'
+published: 2026-12-14
 description: 博客文章在 Obsidian 中撰写和维护。发布时，希望直接在 Obsidian 中完成操作，省去打开博客工程、运行同步脚本和手动提交的步骤。
 category: 开发
 series: Firefly 改造计划
 slug: f487d77b212b81ae
-image: ''
+image: ""
 tags:
   - 开发
   - Firefly
   - Obsidian
   - Cloudflare-Workers
-updated: '2026-12-14'
 ---
 
 # 需求描述
@@ -24,7 +23,7 @@ updated: '2026-12-14'
 Obsidian 笔记 → QuickAdd → Cloudflare Worker → GitHub
 ```
 
-Obsidian 保存原稿。QuickAdd 把选中的 Markdown 发给 Cloudflare Worker，由 Worker 转换文章属性、生成发布副本并提交到博客仓库。站点托管服务从仓库取到新提交后构建网站。以后需要修改文章，回到 Obsidian 编辑原稿，再执行一次发布命令。
+Obsidian 保存原稿。QuickAdd 将笔记属性转换成 Firefly 的文章属性，生成 Markdown 成稿和发布路径。Cloudflare Worker 从成稿读取 slug，按发布路径将成稿原样提交到博客仓库。站点托管服务从仓库取到新提交后构建网站。以后需要修改文章，回到 Obsidian 编辑原稿，再执行一次发布命令。
 
 # 功能设计
 
@@ -69,9 +68,9 @@ blog_slug: "0123456789abcdef"
 
 | Obsidian 属性 | Firefly 属性 | 规则 |
 | --- | --- | --- |
-| `blog` | — | 必须是布尔值 `true`。QuickAdd 按此字段选稿，Worker 会再次校验。 |
-| `blog_title` | `title` | 必填，首次发布时用于生成文件名。 |
-| `blog_category` | `category` | 必填，首次发布时用于确定文章分类目录。 |
+| `blog` | — | 必须是布尔值 `true`。QuickAdd 按此字段选稿。 |
+| `blog_title` | `title` | 必填，用于生成文件名。 |
+| `blog_category` | `category` | 必填，用于确定文章分类目录。 |
 | `blog_published` | `published` | 必填，格式为 `YYYY-MM-DD`。 |
 | `blog_slug` | `slug` | 必填且唯一，用于匹配已有文章及生成网址。 |
 | `blog_description` | `description` | 可选，文章摘要。 |
@@ -81,33 +80,37 @@ blog_slug: "0123456789abcdef"
 
 slug 是文章的固定标识，也会出现在网址中。改标题、换分类或移动笔记时，保留原来的 `blog_slug`，下次发布就能更新同一篇文章。
 
-## Obsidian 端发送稿件
+## Obsidian 端生成并发送稿件
 
 ### 读取并筛选稿件
 
-`Publish current note` 读取当前打开的笔记，`Publish blog notes` 遍历知识库中的 Markdown 笔记。两条命令共用 `readNoteForPublishing()`。如果正在读取的笔记在当前编辑器里打开，函数直接取编辑器文本。其余笔记通过 Obsidian 的 `vault.read()` 读取。只有 YAML 中的 `blog` 是布尔值 `true` 时，函数才返回完整原文。
+`Publish current note` 读取当前打开的笔记，`Publish blog notes` 遍历知识库中的 Markdown 笔记。两条命令共用 `readNoteForPublishing()`。如果正在读取的笔记在当前编辑器里打开，函数直接取编辑器文本。其余笔记通过 Obsidian 的 `vault.read()` 读取。QuickAdd 解析笔记的 YAML，只处理 `blog` 为布尔值 `true` 的笔记。
+
+### 生成发布路径和成稿
+
+QuickAdd 按上表将笔记属性转换为 Firefly 的文章属性，用 `stringifyYaml()` 生成新的 YAML，再拼接原正文。发布路径由分类和标题组成，格式为 `分类/标题.md`。例如分类为「开发」、标题为「一篇示例文章」时，QuickAdd 发送的 `path` 为 `开发/一篇示例文章.md`。这个路径相对于 Worker 配置的内容目录。
 
 ```js
-async function readNoteForPublishing({ app, obsidian }, file) {
-	const active = app.workspace.activeEditor;
-	const editor = active?.file?.path === file.path ? active.editor : undefined;
-	const text = editor ? editor.getValue() : await app.vault.read(file);
-	const info = obsidian.getFrontMatterInfo(text);
-	if (!info.exists) return;
-
-	try {
-		if (obsidian.parseYaml(info.frontmatter)?.blog === true) return text;
-	} catch (error) {
-		throw new Error(`无法解析笔记属性（${file.path}）\n${error.message}`, {
-			cause: error,
-		});
-	}
-}
+const frontmatter = obsidian.stringifyYaml({
+	title,
+	published,
+	description: properties.blog_description?.trim() ?? "",
+	category,
+	series: properties.blog_series?.trim() ?? "",
+	slug,
+	image: properties.blog_image?.trim() ?? "",
+	tags: properties.tags ?? [],
+});
+return {
+	path: `${category}/${title}.md`,
+	content: `---\n${frontmatter.trimEnd()}\n---\n${text.slice(info.contentStart)}`,
+	title,
+};
 ```
 
 ### 发送发布请求
 
-单篇命令将一篇原稿放入数组，批量命令将筛选通过的稿件放入同一个数组。两条命令都通过 `publishNotes()` 把数组作为 `posts` 发送给 Worker。
+单篇命令发送一篇成稿，批量命令将筛选通过的成稿放进同一个请求。每篇稿件在 `posts` 中包含 `path` 和 `content`。标题留在 QuickAdd，用于显示发布结果。
 
 ```js
 const response = await obsidian.requestUrl({
@@ -115,156 +118,83 @@ const response = await obsidian.requestUrl({
 	method: "POST",
 	headers: { Authorization: `Bearer ${token}` },
 	contentType: "application/json",
-	body: JSON.stringify({ posts: notes }),
+	body: JSON.stringify({ posts: notes.map(({ path, content }) => ({ path, content })) }),
 	throw: false,
 });
 ```
 
-`url` 和 `token` 来自 QuickAdd 的设置。Worker 用请求头里的 Bearer 密钥校验发布权限。收到失败响应时，QuickAdd 会显示 HTTP 状态和接口返回的错误。批量命令会把选中的稿件放在同一个请求里。如果发稿请求过大，可以改用单篇发布。
+`url` 和 `token` 来自 QuickAdd 的设置。Worker 用请求头里的 Bearer 密钥校验发布权限。收到失败响应时，QuickAdd 会显示 HTTP 状态和接口返回的错误。
 
-请求只携带 Markdown 文本。正文引用的图片和附件需要使用网站可以访问的链接，Obsidian 的内部链接也需要在发稿前改成读者可以打开的链接。
+正文引用的图片和附件需要使用网站可以访问的链接，Obsidian 的内部链接也需要在发稿前改成读者可以打开的链接。
 
 ## Worker 校验稿件并判断改动
 
 ### 校验发布请求
 
-Worker 只接受 `POST /publish`。通过路由和请求方法检查后，先核对请求头中的发布密钥，再解析请求体。`readSubmissions()` 要求 `posts` 是非空的 Markdown 字符串数组。密钥错误返回 `401`，稿件校验失败返回 `400`。 [src/index.ts](https://github.com/ChrisGray0626/Blog-Firefly-Publisher/blob/main/src/index.ts#L50-L64)
+Worker 接受 `POST /publish`。通过路由和请求方法检查后，先核对发布密钥，再读取请求体。`readSubmissions()` 要求 `posts` 是非空数组，每项包含相对于内容目录的 Markdown 路径和完整成稿。每篇成稿的 YAML 必须包含非空字符串 `slug`。密钥错误返回 `401`，稿件校验失败或同批出现重复的 slug 或路径时返回 `400`。
 
 ```ts
-if (
-	request.headers.get("Authorization") !== `Bearer ${env.PUBLISH_TOKEN}`
-) {
-	return Response.json(
-		{ error: "Invalid publication token." },
-		{ status: 401 },
-	);
-}
-
-let source: Map<string, SyncPost>;
+let submissions: ReturnType<typeof readSubmissions>;
 try {
-	source = readSubmissions(await request.json());
+	submissions = readSubmissions(await request.json(), directory);
 } catch (error) {
 	return Response.json({ error: errorMessage(error) }, { status: 400 });
 }
 ```
 
-### 转换文章属性
-
-`indexPostsBySlug()` 检查 YAML 中的 `blog: true`，用 Zod 校验必填字段和日期，再把 `blog_title`、`blog_category` 等字段转成 Firefly 的文章属性。它以 slug 为键记录每篇稿件。同一个请求出现重复 slug 时，整批在提交前停止。 [src/sync-post-content.ts](https://github.com/ChrisGray0626/Blog-Firefly-Publisher/blob/main/src/sync-post-content.ts#L30-L50)
-
-```ts
-const sourceFrontmatterSchema = z
-	.object({
-		blog_title: textSchema,
-		blog_description: optionalTextSchema,
-		blog_category: textSchema,
-		blog_series: optionalTextSchema,
-		blog_published: publishedSchema,
-		blog_slug: textSchema,
-		blog_image: optionalTextSchema,
-		tags: tagsSchema.default([]),
-	})
-	.transform((data) => ({
-		title: data.blog_title,
-		published: data.blog_published,
-		description: data.blog_description,
-		category: data.blog_category,
-		series: data.blog_series,
-		slug: data.blog_slug,
-		image: data.blog_image,
-		tags: data.tags,
-	}));
-```
-
 ### 按 Slug 生成变更
 
-Worker 从 `main` 的同一个提交读取已有文章，以这份内容作为对比基准。`planPostChanges()` 先按 slug 找旧稿，再比较正文和发布属性。已有文章沿用原文件路径，新文章按分类和标题生成路径。目标路径已被其他 slug 占用时，发布会报错。 [src/sync-post-content.ts](https://github.com/ChrisGray0626/Blog-Firefly-Publisher/blob/main/src/sync-post-content.ts#L149-L164)
-
-```ts
-const existingPost = targetPostsBySlug.get(slug);
-if (existingPost && !hasPostChanged(post, existingPost)) {
-	continue;
-}
-
-// 相同 slug 复用原路径，新文章才用分类和标题生成路径。
-const filePath =
-	existingPost?.filePath ?? buildPostFilePath(post, postsDirectory);
-const occupyingSlug = slugsByPostPath.get(filePath);
-if (occupyingSlug && occupyingSlug !== slug) {
-	throw new Error(
-		`Post path is already used by slug "${occupyingSlug}": ${filePath}`,
-	);
-}
-// 把本次计划使用的路径也加入索引，以检查同批来稿之间的冲突。
-slugsByPostPath.set(filePath, slug);
-```
+Worker 从目标分支的同一个提交读取已有文章，以这份内容作为对比基准。`planPostChanges()` 按 slug 识别稿件，并以本次请求里的路径为准。`content` 即写入仓库的完整 Markdown。新建或移动稿件时，如果目标路径已被占用，Worker 返回 `409`。
 
 | 结果 | 处理方式 |
 | --- | --- |
-| 新增 | 仓库中找不到对应 slug，创建文章文件，更新日期取发布日期。 |
-| 改动 | 找到同一 slug，且正文或发布属性有变化。沿用原文件路径，保留 Firefly 独有属性，并记录更新日期。 |
-| 无变化 | 正文和发布属性一致，跳过写入。 |
+| 新增 | 新 slug 按本次提交的路径创建文件，返回 `created`。 |
+| 改动 | 同一 slug 的路径或内容有变化，返回 `updated`。路径变化时写入新文件并删除原文件。 |
+| 无变化 | 同一 slug 的路径和内容均相同，跳过写入，返回 `unchanged`。 |
 
 ## 将变更提交到 GitHub
 
 ### 创建提交
 
-`commitGitHubPosts()` 将本次需要写入的文件合并为一个提交，通过 GitHub GraphQL 的 `createCommitOnBranch` 写入 `main`。`expectedHeadOid` 是 Worker 读取旧稿时的分支头。如果期间已有其他提交更新了分支，GitHub 会拒绝写入，Worker 返回 `409`。所有稿件都无变化时，函数会直接返回。 [src/github.ts](https://github.com/ChrisGray0626/Blog-Firefly-Publisher/blob/main/src/github.ts#L105-L116)
+`commitGitHubPosts()` 使用 GitHub GraphQL 的 `createCommitOnBranch` 将整批变更提交到目标分支。移动文章时，新路径加入 `additions`，原路径加入 `deletions`，两者在同一个提交中生效。`expectedHeadOid` 是 Worker 读取旧稿时的分支头。如果期间已有其他提交更新了分支，GitHub 会拒绝写入，Worker 返回 `409`。所有稿件都无变化时，函数直接返回。
 
 ```ts
-input: {
-	branch: { repositoryNameWithOwner: repository, branchName: branch },
-	// 用读取时的分支头作为提交前提，避免覆盖并发发布。
-	expectedHeadOid,
-	message: { headline: "feat(post): publish posts" },
-	fileChanges: {
-		additions: changes.map(({ filePath, content }) => ({
-			path: filePath,
-			contents: Buffer.from(content, "utf8").toString("base64"),
-		})),
-	},
+fileChanges: {
+	additions: additions.map(({ path, content }) => ({
+		path,
+		contents: Buffer.from(content, "utf8").toString("base64"),
+	})),
+	deletions: deletions.map((path) => ({ path })),
 },
 ```
 
 ### 返回发布结果
 
-Worker 按来稿顺序返回结果。它通过 slug 从变更计划中找到每篇文章的状态，没有对应变更的稿件返回 `unchanged`。QuickAdd 据此显示新增、改动或无变化，有改动时还会显示 GitHub 提交链接。 [src/index.ts](https://github.com/ChrisGray0626/Blog-Firefly-Publisher/blob/main/src/index.ts#L109-L119)
+Worker 按来稿顺序返回每篇文章的 `slug`、`path` 和 `status`，其中 `path` 相对于内容目录。有改动的稿件共享同一个 `commitUrl`。QuickAdd 按结果顺序对应本地文章标题，显示新增、改动或无变化，有改动时还会显示 GitHub 提交链接。
 
 ```ts
-const commitUrl = await commitGitHubPosts(repository, token, snapshot.headOid, changes);
-const statusBySlug = new Map(changes.map(({ slug, kind }) => [slug, kind]));
-return Array.from(source, ([slug, { frontmatter }]) => {
-	const status = statusBySlug.get(slug);
-	return {
-		slug,
-		title: frontmatter.title,
-		status: status ?? "unchanged",
-		commitUrl: status ? commitUrl : undefined,
-	};
+return Response.json({
+	posts: posts.map(({ path, ...post }) => ({
+		...post,
+		path: path.slice(directory.length + 1),
+		commitUrl: post.status === "unchanged" ? undefined : commitUrl,
+	})),
 });
 ```
 
-## 构建与上线
-
-### 区分代码检查和站点构建
-
-博客仓库的 GitHub Actions 用于检查代码。`paths-ignore` 会跳过只改动文章目录的推送。站点托管服务从 `main` 获取文章提交，再执行构建和部署。 [.github/workflows/build.yml](https://github.com/ChrisGray0626/Blog-Firefly/blob/main/.github/workflows/build.yml#L3-L9)
-
-```yaml
-on:
-  push:
-    branches: [ main ]
-    paths-ignore:
-      - 'src/content/posts/**'
-  pull_request:
-    branches: [ main ]
-```
-
-## 部署发布服务
-
-### 配置部署参数
+## Worker 部署
 
 Publisher 仓库的 `Deploy Publisher` 工作流会在 `main` 收到推送后运行，也可以在 GitHub Actions 中手动运行。工作流先执行类型检查，再使用 Wrangler 部署 Cloudflare Worker。
+
+### 配置参数
+
+在 Publisher 仓库的 `wrangler.jsonc` 中配置发布目标。Firefly 的内容目录为 `src/content/posts`，所以路径 `开发/一篇示例文章.md` 对应博客仓库中的 `src/content/posts/开发/一篇示例文章.md`。
+
+| 参数 | 用途 |
+| --- | --- |
+| `GITHUB_REPOSITORY` | 博客仓库。 |
+| `GITHUB_BRANCH` | 目标分支，Firefly 使用 `main`。 |
+| `CONTENT_DIRECTORY` | 博客仓库中的文章根目录。 |
 
 在 Publisher 仓库的 Actions Secrets 中配置以下参数。
 
@@ -277,7 +207,7 @@ Publisher 仓库的 `Deploy Publisher` 工作流会在 `main` 收到推送后运
 
 ### 将密钥传给 Worker
 
-部署步骤把 Actions 的 `BLOG_FIREFLY_REPO_TOKEN` 映射为 Worker 使用的 `GITHUB_TOKEN`，并将它与 `PUBLISH_TOKEN` 写入临时密钥文件。Wrangler 使用这个文件部署 Worker。 [.github/workflows/deploy.yml](https://github.com/ChrisGray0626/Blog-Firefly-Publisher/blob/main/.github/workflows/deploy.yml#L49-L59)
+部署步骤把 Actions 的 `BLOG_FIREFLY_REPO_TOKEN` 映射为 Worker 使用的 `GITHUB_TOKEN`，并将它与 `PUBLISH_TOKEN` 写入临时密钥文件。Wrangler 使用这个文件部署 Worker。
 
 ```bash
 node --input-type=module - "$secrets_file" <<'JS'
