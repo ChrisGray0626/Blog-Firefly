@@ -1,13 +1,13 @@
 ---
 title: LLM——我们的智子
-published: '2026-10-29'
+published: 2026-10-29
 description: 如果三体人根本不需要派出智子，因为人类早已亲手创造出了一个，甚至心甘情愿地将未来交给它了呢？
 category: 札记
-series: ''
+series: ""
 slug: 2f57eac06d632335
+image: ""
 tags:
   - 札记
-updated: '2026-10-29'
 ---
 
 无内鬼，来点 LLM 暴论！

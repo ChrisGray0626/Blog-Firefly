@@ -1,15 +1,14 @@
 ---
 title: cross-seed 自动辅种方案构建
-published: '2026-12-08'
+published: 2026-12-08
 description: 早期的部分非 PT 站资源，在 PT 站有对应的种子，希望能够自动化构建辅种。通过 cross-seed，成功实现多站点硬链接自动辅种。
 category: 开发
-series: ''
+series: ""
 slug: 0a44390da7050857
-image: ''
+image: ""
 tags:
   - 开发
   - cross-seed
-updated: '2026-12-08'
 ---
 
 # 需求描述

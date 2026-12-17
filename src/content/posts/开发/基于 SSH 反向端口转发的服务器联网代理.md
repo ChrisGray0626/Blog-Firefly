@@ -1,9 +1,11 @@
 ---
 title: 基于 SSH 反向端口转发的服务器联网代理
-published: '2026-08-08'
+published: 2026-08-08
 description: 服务器无法直接联网，apt 和 uv 无法更新依赖；通过 SSH 反向端口转发复用本机 Clash 代理，并为 apt 与环境变量配置本地代理端口。
 category: 开发
+series: ""
 slug: 1512e01217fe64c7
+image: ""
 tags:
   - 开发
   - SSH

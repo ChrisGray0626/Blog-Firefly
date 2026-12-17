@@ -1,18 +1,17 @@
 ---
 title: Obsidian Douban Remix 免登录导入功能开发
-published: '2026-12-08'
+published: 2026-12-08
 description: 原有插件需要定期登录豆瓣网页端，且登录状态会不定期失效。参考其他开源项目，引入 Frodo 源，实现免网页端登录。
 category: 开发
 series: Obsidian 插件开发
 slug: e9a291a9eb2b3b5f
-image: ''
+image: ""
 tags:
   - 开发
   - Obsidian
   - Obsidian-Douban
   - Frodo
   - PicGo
-updated: '2026-12-08'
 ---
 
 # 需求描述
