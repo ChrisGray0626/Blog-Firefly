@@ -1,6 +1,7 @@
 ---
 title: Codex TRACE 日志写盘问题修复
 published: 2026-07-08
+updated: 2026-09-01
 description: Codex 桌面端持续写入大量 TRACE 日志，造成 SQLite WAL 频繁写盘；通过 BEFORE INSERT 触发器忽略 TRACE，保留其他级别日志并支持回滚。
 category: 开发
 series: ""

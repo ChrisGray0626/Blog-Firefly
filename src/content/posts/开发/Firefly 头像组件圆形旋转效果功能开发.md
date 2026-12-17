@@ -1,6 +1,7 @@
 ---
 title: Firefly 头像组件圆形旋转效果功能开发
 published: 2026-08-28
+updated: 2026-09-01
 description: 侧边栏头像原为静态方形，缺少悬停反馈；通过正方形约束和圆形裁切统一外观，并为内部图片添加悬停旋转与移出归位动画。
 category: 开发
 series: Firefly 改造计划

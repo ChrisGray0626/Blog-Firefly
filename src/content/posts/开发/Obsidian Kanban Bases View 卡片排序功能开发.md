@@ -1,6 +1,7 @@
 ---
 title: Obsidian Kanban Bases View 卡片排序功能开发
 published: 2026-08-21
+updated: 2026-12-08
 description: Kanban Bases View 新增可选属性 Card order，支持在同列、跨列和跨泳道拖动后将卡片序号写回笔记，用以显式保存卡片顺序。
 category: 开发
 series: Obsidian 插件开发

@@ -1,6 +1,7 @@
 ---
 title: Firefly Obsidian 文章同步功能开发
 published: 2026-09-02
+updated: 2026-11-04
 description: 以 Obsidian 知识库作为文章唯一内容源，将指定文档单向同步到 Firefly 的文章目录。
 category: 开发
 series: Firefly 改造计划
@@ -17,6 +18,8 @@ tags:
 # 需求分析
 
 博客文章首先在 Obsidian 中撰写，过去一篇文章准备发布时，需要先复制到 Firefly 的 `src/content/posts` 目录，再把 frontmatter 改写成博客所需的。该流程容易漏掉正文或元数据，或是内容出现更新时需要手动在两侧更新。
+
+本文说明使用 `pnpm sync-post` 的本地同步方式。通过 QuickAdd 直接发布到 GitHub 的方式见 [[261211-Firefly Obsidian 文章发布功能开发]]。
 
 # 解决方案
 

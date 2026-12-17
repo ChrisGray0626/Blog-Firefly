@@ -1,6 +1,7 @@
 ---
 title: Obsidian Douban 插件图片上传 PicGo 功能修复
 published: 2026-03-27
+updated: 2026-09-01
 description: 豆瓣图片因 Referer 校验无法下载，部分 WebP 又无法通过 Electron 剪贴板上传；补充请求头、修正高清图地址、等待剪贴板写入，并在 WebP 解析失败时转为 PNG。
 category: 开发
 series: ""

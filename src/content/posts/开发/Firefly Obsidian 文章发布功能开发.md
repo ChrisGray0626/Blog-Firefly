@@ -1,6 +1,7 @@
 ---
 title: Firefly Obsidian 文章发布功能开发
 published: 2026-12-14
+updated: 2026-12-17
 description: 博客文章在 Obsidian 中撰写和维护。发布时，希望直接在 Obsidian 中完成操作，省去打开博客工程、运行同步脚本和手动提交的步骤。
 category: 开发
 series: Firefly 改造计划
@@ -54,7 +55,7 @@ await app.fileManager.processFrontMatter(file, (frontmatter) => {
 });
 ```
 
-`createBlogPublished()` 取当前电脑的日期，`createBlogSlug()` 生成 16 位十六进制字符串。补上标题和分类后，笔记的发布属性如下。
+`createBlogPublished()` 取当前电脑的日期，`createBlogSlug()` 生成 16 位十六进制字符串。下面是一篇已填写标题和分类、并包含更新时间的笔记。
 
 ```yaml
 ---
@@ -62,6 +63,7 @@ blog: true
 blog_title: 一篇示例文章
 blog_category: 开发
 blog_published: 2026-01-01
+update_time: 2026-01-02 09:30:00
 blog_slug: "0123456789abcdef"
 ---
 ```
@@ -72,6 +74,7 @@ blog_slug: "0123456789abcdef"
 | `blog_title` | `title` | 必填，用于生成文件名。 |
 | `blog_category` | `category` | 必填，用于确定文章分类目录。 |
 | `blog_published` | `published` | 必填，格式为 `YYYY-MM-DD`。 |
+| `update_time` | `updated` | 可选，取笔记更新时间的日期。日期有效且晚于发布日期时写入。 |
 | `blog_slug` | `slug` | 必填且唯一，用于匹配已有文章及生成网址。 |
 | `blog_description` | `description` | 可选，文章摘要。 |
 | `blog_series` | `series` | 可选，文章所属系列。 |
@@ -90,10 +93,14 @@ slug 是文章的固定标识，也会出现在网址中。改标题、换分类
 
 QuickAdd 按上表将笔记属性转换为 Firefly 的文章属性，用 `stringifyYaml()` 生成新的 YAML，再拼接原正文。发布路径由分类和标题组成，格式为 `分类/标题.md`。例如分类为「开发」、标题为「一篇示例文章」时，QuickAdd 发送的 `path` 为 `开发/一篇示例文章.md`。这个路径相对于 Worker 配置的内容目录。
 
+上例的更新时间晚于发布日期，成稿写入 `updated: 2026-01-02`。重复发布同一份笔记时，成稿中的更新日期仍取原笔记的 `update_time`。
+
 ```js
+const updated = readUpdateDate(properties.update_time);
 const frontmatter = obsidian.stringifyYaml({
 	title,
 	published,
+	...(updated && updated > published ? { updated } : {}),
 	description: properties.blog_description?.trim() ?? "",
 	category,
 	series: properties.blog_series?.trim() ?? "",
